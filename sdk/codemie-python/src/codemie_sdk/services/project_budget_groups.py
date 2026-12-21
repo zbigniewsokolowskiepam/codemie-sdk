@@ -90,7 +90,7 @@ def _already_has_budget(
     else:
         message = (
             f"project already has a budget: {project_name}. Assign refuses a project that already has a budget. "
-            "Change it with increase, decrease or set total, which this SDK does not offer by project name yet."
+            "Change it with increase, decrease or set total."
         )
     return ProjectBudgetError(
         "already_has_budget",
@@ -467,19 +467,20 @@ class ProjectBudgetGroupsService:
         rescales the categories only on a platform that has the rescale change;
         the SDK does not detect it. A total alone rescales the group's categories
         by the platform's rule and keeps soft-limit ratios approximately. The
-        total must be whole currency units. Writes are last-write-wins.
+        total must have at most two decimal places. Writes are last-write-wins.
 
         Updates are absolute sets, so the last write wins and a retry can
         overwrite a newer total. After a lost answer, re-read the group before
         you send the update again. The platform decides who may send a total.
-        ``set_budget`` and ``adjust_budget`` also write amounts; the route on a
-        group-managed project is not verified.
+        ``set_total`` and provisioning's ``set_budget`` also write amounts; the
+        route on a group-managed project is not verified.
 
         Args:
             group_id: The budget group identifier
             categories: Mapping of category name to percentage, e.g.
                         ``{"platform": 60.0, "cli": 40.0}``
-            total_amount: New total of the group. Pass an int; it is sent as given.
+            total_amount: New total of the group. Pass at most two decimal
+                places; it is sent as given.
 
         Returns:
             Updated budget group data as dict
