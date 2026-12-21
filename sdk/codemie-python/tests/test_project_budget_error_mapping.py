@@ -25,6 +25,10 @@ import requests
 from codemie_sdk.exceptions import NotFoundError
 from codemie_sdk.models.project_budget import ProjectBudgetError
 from codemie_sdk.services.project import ProjectService
+from codemie_sdk.services.project_budget_errors import (
+    map_set_total_error,
+    map_typed_error,
+)
 from codemie_sdk.services.project_budget_groups import ProjectBudgetGroupsService
 
 _API = "https://api.example.com"
@@ -262,3 +266,60 @@ def _run_update_case(case: dict) -> None:
 @pytest.mark.parametrize("case", _UPDATE_CASES, ids=[c["name"] for c in _UPDATE_CASES])
 def test_shared_update_case_sends_the_body_or_fails_as_expected(case):
     _run_update_case(case)
+
+
+def _http_error(status: int, body=None, text: str | None = None):
+    response = _response(status, body, text)
+    return requests.exceptions.HTTPError(f"{status} error", response=response)
+
+
+@pytest.mark.parametrize("status", [400, 409])
+def test_set_total_400_and_409_map_to_invalid_request_with_the_platform_reason(status):
+    error = _http_error(
+        status, {"error": {"message": "Total too small", "details": "spent 10 USD"}}
+    )
+
+    mapped = map_set_total_error(error)
+
+    assert isinstance(mapped, ProjectBudgetError)
+    assert mapped.kind == "invalid_request"
+    assert mapped.status == status
+    assert mapped.reason == "Total too small: spent 10 USD"
+    assert mapped.cause is error
+
+
+def test_set_total_400_without_an_envelope_falls_back_to_the_response_text():
+    mapped = map_set_total_error(_http_error(400, text="plain failure"))
+
+    assert mapped.kind == "invalid_request"
+    assert mapped.reason == "plain failure"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"message": "Feature not available: budget management is off"}},
+        {"error": {"message": "Forbidden"}},
+    ],
+    ids=["budget-off", "other-403"],
+)
+def test_set_total_403_maps_as_the_typed_mapper_does(body):
+    error = _http_error(403, body)
+
+    mapped = map_set_total_error(error)
+    expected = map_typed_error(error)
+
+    assert mapped is not None
+    assert mapped.kind == expected.kind
+    assert mapped.status == 403
+    assert mapped.reason == expected.reason
+    assert mapped.kind in ("unavailable", "access_denied")
+
+
+@pytest.mark.parametrize("status", [401, 404, 422, 500, 503])
+def test_set_total_other_statuses_return_none(status):
+    assert map_set_total_error(_http_error(status, {"error": {"message": "x"}})) is None
+
+
+def test_set_total_non_http_error_returns_none():
+    assert map_set_total_error(ValueError("boom")) is None

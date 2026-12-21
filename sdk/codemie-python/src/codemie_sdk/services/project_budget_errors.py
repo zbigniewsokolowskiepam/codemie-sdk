@@ -98,6 +98,18 @@ def map_typed_error(error: BaseException) -> ProjectBudgetError | None:
     return _mapped(error, "access_denied", status, reason)
 
 
+def map_set_total_error(error: BaseException) -> ProjectBudgetError | None:
+    """Map a failed set-total write: a 400 or 409 is ``invalid_request`` with the platform reason.
+
+    Any other answer goes to ``map_typed_error``, so a 403 maps as there and the rest give ``None``.
+    """
+    answer = _answer(error)
+    if answer is not None and answer[1] in (400, 409):
+        response, status = answer
+        return _mapped(error, "invalid_request", status, _reason(error, response))
+    return map_typed_error(error)
+
+
 def map_list_error(
     error: BaseException, *, filtered: bool
 ) -> ProjectBudgetError | None:
