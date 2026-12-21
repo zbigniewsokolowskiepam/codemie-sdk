@@ -372,8 +372,8 @@ describe("ProjectBudgetGroupService", () => {
       expect(err.project).toBe("p");
       expect(err.message).toMatch(/increase/i);
       expect(err.message).toMatch(/decrease/i);
-      expect(err.message).toMatch(/does not offer by project name yet/i);
-      expect(err.message).toContain("Change it with increase, decrease or set total, which this SDK does not offer by project name yet.");
+      expect(err.message).not.toMatch(/does not offer by project name/i);
+      expect(err.message).toContain("Change it with increase, decrease or set total.");
       expect(postsCount()).toBe(0);
     });
 
@@ -457,7 +457,7 @@ describe("ProjectBudgetGroupService", () => {
       expect(err.cause).toBe(conflict);
       expect(err.message).toMatch(/increase/i);
       expect(err.message).toMatch(/decrease/i);
-      expect(err.message).toContain("Change it with increase, decrease or set total, which this SDK does not offer by project name yet.");
+      expect(err.message).toContain("Change it with increase, decrease or set total.");
       expect(postsCount()).toBe(1);
       expect(callsTo(GROUPS)).toHaveLength(1);
     });

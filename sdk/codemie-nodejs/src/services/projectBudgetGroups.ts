@@ -82,7 +82,7 @@ const alreadyHasBudget = (
   const reason = cause instanceof ApiError ? reasonOf(cause) : undefined;
   const message = hasUngrouped
     ? `project has budgets outside any budget group: ${project}${reason ? `. ${reason}` : ""}`
-    : `project already has a budget: ${project}. Assign refuses a project that already has a budget. Change it with increase, decrease or set total, which this SDK does not offer by project name yet.`;
+    : `project already has a budget: ${project}. Assign refuses a project that already has a budget. Change it with increase, decrease or set total.`;
   return new ProjectBudgetError("already_has_budget", message, {
     project,
     cause,
@@ -177,14 +177,14 @@ export class ProjectBudgetGroupService {
    * PUT /v1/admin/project-budget-groups/{group_id}: set the total, the category percentages, or both.
    *
    * A total alone rescales the group's categories by the platform's rule and keeps soft-limit
-   * ratios approximately. The total must be whole currency units. Writes are last-write-wins.
+   * ratios approximately. The total must have at most two decimal places. Writes are last-write-wins.
    *
    * A total-only update rescales the categories only on a platform that has the rescale change;
    * the SDK does not detect it. A categories-only update sets the category amounts. Updates are
    * absolute sets, so a retry can overwrite a newer total: after a lost answer, re-read the group
    * with `getBudget` before you send the update again. The platform decides who may send a total.
-   * `setBudget` and `adjustBudget` also write amounts, and the route on a group-managed project is
-   * not verified. Pass an integer total; it is sent as given.
+   * `setTotal` and provisioning's `set_budget` also write amounts, and the route on a group-managed
+   * project is not verified. Pass a total with at most two decimal places; it is sent as given.
    *
    * A total is given when the key `total_amount` is present in `options`, and it must be a finite
    * number. Categories are given when present and non-empty, as a percentage per category.
