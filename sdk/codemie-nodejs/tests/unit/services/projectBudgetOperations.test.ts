@@ -162,3 +162,134 @@ describe("ProjectBudgetGroupService.increase", () => {
     expect(err.reason).toBe("total too large");
   });
 });
+
+describe("ProjectBudgetGroupService.decrease", () => {
+  const config = { apiDomain: "https://api.example.com", token: "t" };
+  let service: ProjectBudgetGroupService;
+  // biome-ignore lint/suspicious/noExplicitAny: loose test double of ApiRequestHandler
+  let api: any;
+
+  /** Route GET calls: project detail, then the group list. */
+  const routeGets = (items: unknown[], detail: unknown = { name: "p", members: [] }) => {
+    api.get.mockImplementation(async (url: string) => {
+      if (url.startsWith("/v1/projects/")) {
+        if (detail instanceof Error) throw detail;
+        return detail;
+      }
+      if (url === GROUPS) return { items, total: items.length };
+      if (url === "/v1/projects")
+        return { data: [], pagination: { total: 0, page: 0, per_page: 100 } };
+      throw new Error(`unexpected GET ${url}`);
+    });
+  };
+
+  beforeEach(() => {
+    api = { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() };
+    (ApiRequestHandler as unknown as jest.Mock).mockImplementation(() => api);
+    service = new ProjectBudgetGroupService(config);
+  });
+
+  it("puts one total-only body of the read total minus the amount and returns the new total", async () => {
+    routeGets([group(2000)]);
+    api.put.mockResolvedValue(group(1500));
+
+    const result = await service.decrease("p", 500);
+
+    expect(result).toBe(1500);
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_amount: 1500 });
+    expect(api.put.mock.calls[0][1]).not.toHaveProperty("categories");
+  });
+
+  it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "refuses amount %s as invalid_request before any HTTP call",
+    async (amount) => {
+      const err = await caught(service.decrease("p", amount));
+
+      expect(err).toBeInstanceOf(ProjectBudgetError);
+      expect(err.kind).toBe("invalid_request");
+      expect(api.get).not.toHaveBeenCalled();
+      expect(api.put).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([1000, 1500])(
+    "refuses amount %s on a budget of 1000 after the read, names remove and sends no PUT",
+    async (amount) => {
+      routeGets([group(1000)]);
+
+      const err = await caught(service.decrease("p", amount));
+
+      expect(err).toBeInstanceOf(ProjectBudgetError);
+      expect(err.kind).toBe("invalid_request");
+      expect(err.message).toContain("remove");
+      expect(api.get).toHaveBeenCalled();
+      expect(api.put).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a decrease whose total rounds to zero, after the read, with no PUT", async () => {
+    routeGets([group(1000)]);
+
+    const err = await caught(service.decrease("p", 999.996));
+
+    expect(err).toBeInstanceOf(ProjectBudgetError);
+    expect(err.kind).toBe("invalid_request");
+    expect(api.get).toHaveBeenCalled();
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it("rounds the difference to cents", async () => {
+    routeGets([group(0.3)]);
+    api.put.mockResolvedValue(group(0.1));
+
+    await service.decrease("p", 0.2);
+
+    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_amount: 0.1 });
+  });
+
+  it("returns the total and does not throw when the answer has a FAILED category", async () => {
+    routeGets([group(2000)]);
+    api.put.mockResolvedValue(
+      group(1500, {
+        categories: [
+          category("b1", "platform"),
+          category("b2", "cli", { provider_sync_status: "FAILED" }),
+        ],
+      }),
+    );
+
+    await expect(service.decrease("p", 500)).resolves.toBe(1500);
+  });
+
+  it("throws no_budget and writes nothing when the project has no active group", async () => {
+    routeGets([group(2000, { deleted_at: "2026-01-01T00:00:00Z" })]);
+
+    const err = await caught(service.decrease("p", 500));
+
+    expect(err).toBeInstanceOf(ProjectBudgetError);
+    expect(err.kind).toBe("no_budget");
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it("throws NotFoundError and writes nothing when the project does not exist", async () => {
+    routeGets([], new NotFoundError("Resource", "/v1/projects/p"));
+
+    const err = await caught(service.decrease("p", 500));
+
+    expect(err).toBeInstanceOf(NotFoundError);
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it("maps a 400 of the write to invalid_request with the platform reason", async () => {
+    routeGets([group(2000)]);
+    api.put.mockRejectedValue(new ApiError("bad", 400, { error: { message: "total too small" } }));
+
+    const err = await caught(service.decrease("p", 500));
+
+    expect(err).toBeInstanceOf(ProjectBudgetError);
+    expect(err.kind).toBe("invalid_request");
+    expect(err.status).toBe(400);
+    expect(err.reason).toBe("total too small");
+  });
+});
