@@ -176,9 +176,23 @@ export function validateAssign(total: number | null | undefined): asserts total 
   }
 }
 
-/** Rounds to the nearest cent, which removes float noise from a sum of amounts. */
+/**
+ * Rounds to the nearest cent, which removes float noise from a sum of amounts. Throws
+ * ProjectBudgetError (invalid_request) when the cents overflow to a non-finite number.
+ */
 export function roundCents(value: number): number {
-  return Math.round(value * 100) / 100;
+  const cents = Math.round(value * 100) / 100;
+  if (!Number.isFinite(cents)) {
+    throw invalid("amount is too large to round to cents");
+  }
+  return cents;
+}
+
+/** Refuse an amount that rounds to zero cents. Throws ProjectBudgetError (invalid_request). */
+export function requireCentAmount(value: number, name: string): void {
+  if (roundCents(value) === 0) {
+    throw invalid(`${name} must be at least one cent`);
+  }
 }
 
 /** Refuse an amount that is not a positive finite number. Throws ProjectBudgetError (invalid_request). */

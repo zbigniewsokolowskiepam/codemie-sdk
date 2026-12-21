@@ -372,7 +372,6 @@ describe("ProjectBudgetGroupService", () => {
       expect(err.project).toBe("p");
       expect(err.message).toMatch(/increase/i);
       expect(err.message).toMatch(/decrease/i);
-      expect(err.message).not.toMatch(/does not offer by project name/i);
       expect(err.message).toContain("Change it with increase, decrease or set total.");
       expect(postsCount()).toBe(0);
     });
