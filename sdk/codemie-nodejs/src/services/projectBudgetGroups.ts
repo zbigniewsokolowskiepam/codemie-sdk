@@ -27,9 +27,19 @@ import {
   ProjectBudgetMembersResponseSchema,
 } from "../schemas/projectBudget";
 import { ApiRequestHandler } from "../utils/http";
-import { activeGroup, resolveAssign } from "../utils/projectBudgetRules";
+import {
+  activeGroup,
+  requirePositive,
+  resolveAssign,
+  roundCents,
+} from "../utils/projectBudgetRules";
 import { ProjectService } from "./project";
-import { mapBudgetError, mapGroupBudgetError, reasonOf } from "./projectBudgetErrors";
+import {
+  mapBudgetError,
+  mapGroupBudgetError,
+  mapSetTotalError,
+  reasonOf,
+} from "./projectBudgetErrors";
 
 const GROUPS_PATH = "/v1/admin/project-budget-groups";
 const BUDGETS_PATH = "/v1/admin/project-budgets";
@@ -221,6 +231,58 @@ export class ProjectBudgetGroupService {
     } catch (error) {
       throw mapGroupBudgetError(error);
     }
+  }
+
+  /**
+   * Raise the total of the active group of a project by `amount` and return the new total.
+   *
+   * Order: `amount` must be a positive finite number (no HTTP call otherwise), then the project is
+   * checked and its single active group resolved (`no_budget` when it has none, the project's
+   * `NotFoundError` when it does not exist), the group's `total_amount` is read, and ONE
+   * `PUT /v1/admin/project-budget-groups/{group_id}` sends `{ total_amount }` rounded to cents,
+   * with no categories. The platform rescales the categories. The returned total is the one in the
+   * PUT answer, not the sum computed here.
+   *
+   * The write is an absolute set, not a delta, and is last-write-wins. After a lost answer, do not
+   * send the call again blindly: re-read the group with `getBudget` and compare its `total_amount`
+   * with the total you meant to reach, then send only if it has not moved. A second send after the
+   * first one landed adds the amount twice.
+   *
+   * A category whose `provider_sync_status` is `FAILED` in the answer does not fail the call: the
+   * total is returned and the cap has not moved at the provider for that category. Read the group
+   * with `getBudget` to see which categories failed.
+   *
+   * @throws ProjectBudgetError of kind `invalid_request` for a bad amount, or for a 400 or 409 of the
+   * write (with the platform's reason); `no_budget`; `unavailable` or `access_denied` for a 403. A
+   * 404 is thrown as it arrived.
+   */
+  async increase(project: string, amount: number): Promise<number> {
+    requirePositive(amount, "amount");
+    return this.guard(project, async () => {
+      const active = await this.resolve(project);
+      return this.writeTotal(active, roundCents(active.total_amount + amount), project);
+    });
+  }
+
+  /**
+   * The one total write of the project-name operations: PUT `{ total_amount }` (and `categories`
+   * when given) to the group, mapped with `mapSetTotalError`. Returns the total of the answer.
+   */
+  private async writeTotal(
+    active: ProjectBudgetGroup,
+    total: number,
+    project: string,
+    categories?: Record<string, { pct: number }>,
+  ): Promise<number> {
+    const body: Record<string, unknown> = { total_amount: total };
+    if (categories !== undefined) body.categories = categories;
+    let answer: unknown;
+    try {
+      answer = await this.api.put<unknown>(`${GROUPS_PATH}/${enc(active.group_id)}`, body);
+    } catch (error) {
+      throw mapSetTotalError(error, project);
+    }
+    return ProjectBudgetGroupSchema.parse(answer).total_amount;
   }
 
   private async act(project: string, action: "reset" | "rebalance"): Promise<ProjectBudgetGroup> {

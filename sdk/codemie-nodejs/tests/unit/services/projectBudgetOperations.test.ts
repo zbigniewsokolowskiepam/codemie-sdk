@@ -1,0 +1,164 @@
+// Copyright 2026 EPAM Systems, Inc. ("EPAM")
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { ApiError, NotFoundError } from "../../../src/exceptions";
+import { ProjectBudgetError } from "../../../src/models/projectBudget";
+import { ProjectBudgetGroupService } from "../../../src/services/projectBudgetGroups";
+import { ApiRequestHandler } from "../../../src/utils/http";
+
+jest.mock("../../../src/utils/http", () => ({
+  ApiRequestHandler: jest.fn(),
+}));
+jest.mock("../../../src/auth/credentials");
+
+const GROUPS = "/v1/admin/project-budget-groups";
+
+const category = (budget_id: string, name: string, extra: Record<string, unknown> = {}) => ({
+  budget_id,
+  category: name,
+  max_budget: 10,
+  soft_budget: 8,
+  budget_duration: "30d",
+  member_count: 1,
+  allocated_member_budget_total: 5,
+  ...extra,
+});
+
+const group = (total_amount: number, extra: Record<string, unknown> = {}) => ({
+  group_id: "g1",
+  project_name: "p",
+  name: "g",
+  budget_duration: "30d",
+  total_amount,
+  created_by: "u",
+  categories: [category("b1", "platform"), category("b2", "cli")],
+  ...extra,
+});
+
+/** Await a promise that must reject and hand back the rejection. */
+// biome-ignore lint/suspicious/noExplicitAny: callers read arbitrary error fields
+async function caught(promise: Promise<unknown>): Promise<any> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the call to reject");
+}
+
+describe("ProjectBudgetGroupService.increase", () => {
+  const config = { apiDomain: "https://api.example.com", token: "t" };
+  let service: ProjectBudgetGroupService;
+  // biome-ignore lint/suspicious/noExplicitAny: loose test double of ApiRequestHandler
+  let api: any;
+
+  /** Route GET calls: project detail, then the group list. */
+  const routeGets = (items: unknown[], detail: unknown = { name: "p", members: [] }) => {
+    api.get.mockImplementation(async (url: string) => {
+      if (url.startsWith("/v1/projects/")) {
+        if (detail instanceof Error) throw detail;
+        return detail;
+      }
+      if (url === GROUPS) return { items, total: items.length };
+      if (url === "/v1/projects")
+        return { data: [], pagination: { total: 0, page: 0, per_page: 100 } };
+      throw new Error(`unexpected GET ${url}`);
+    });
+  };
+
+  beforeEach(() => {
+    api = { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() };
+    (ApiRequestHandler as unknown as jest.Mock).mockImplementation(() => api);
+    service = new ProjectBudgetGroupService(config);
+  });
+
+  it("puts one total-only body of the read total plus the amount and returns the new total", async () => {
+    routeGets([group(2000)]);
+    api.put.mockResolvedValue(group(2500));
+
+    const result = await service.increase("p", 500);
+
+    expect(result).toBe(2500);
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_amount: 2500 });
+    expect(api.put.mock.calls[0][1]).not.toHaveProperty("categories");
+  });
+
+  it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "refuses amount %s as invalid_request before any HTTP call",
+    async (amount) => {
+      const err = await caught(service.increase("p", amount));
+
+      expect(err).toBeInstanceOf(ProjectBudgetError);
+      expect(err.kind).toBe("invalid_request");
+      expect(api.get).not.toHaveBeenCalled();
+      expect(api.put).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rounds the sum to cents", async () => {
+    routeGets([group(0.1)]);
+    api.put.mockResolvedValue(group(0.3));
+
+    await service.increase("p", 0.2);
+
+    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_amount: 0.3 });
+  });
+
+  it("returns the total and does not throw when the answer has a FAILED category", async () => {
+    routeGets([group(2000)]);
+    api.put.mockResolvedValue(
+      group(2500, {
+        categories: [
+          category("b1", "platform"),
+          category("b2", "cli", { provider_sync_status: "FAILED" }),
+        ],
+      }),
+    );
+
+    await expect(service.increase("p", 500)).resolves.toBe(2500);
+  });
+
+  it("throws no_budget and writes nothing when the project has no active group", async () => {
+    routeGets([group(2000, { deleted_at: "2026-01-01T00:00:00Z" })]);
+
+    const err = await caught(service.increase("p", 500));
+
+    expect(err).toBeInstanceOf(ProjectBudgetError);
+    expect(err.kind).toBe("no_budget");
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it("throws NotFoundError and writes nothing when the project does not exist", async () => {
+    routeGets([], new NotFoundError("Resource", "/v1/projects/p"));
+
+    const err = await caught(service.increase("p", 500));
+
+    expect(err).toBeInstanceOf(NotFoundError);
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it("maps a 400 of the write to invalid_request with the platform reason", async () => {
+    routeGets([group(2000)]);
+    api.put.mockRejectedValue(new ApiError("bad", 400, { error: { message: "total too large" } }));
+
+    const err = await caught(service.increase("p", 500));
+
+    expect(err).toBeInstanceOf(ProjectBudgetError);
+    expect(err.kind).toBe("invalid_request");
+    expect(err.status).toBe(400);
+    expect(err.reason).toBe("total too large");
+  });
+});
