@@ -556,6 +556,63 @@ class ProjectBudgetGroupsService:
         group = self._resolve(project)
         return self._put_total(group, round_cents(group.total_amount + amount), project)
 
+    @_maps_platform_errors
+    def decrease(self, project: str, amount: float) -> float:
+        """Lower the total of the active group of a project by ``amount`` and return the new total.
+
+        Order: ``amount`` must be a positive finite number (no HTTP call otherwise), then the
+        project is checked and its single active group resolved (``no_budget`` when it has none,
+        ``NotFoundError`` when the project does not exist), and the group's ``total_amount`` is
+        read. An ``amount`` equal to or above that total is refused with ``invalid_request`` after
+        the read and sends no write: to take the whole budget away, call ``remove``. A decrease
+        whose new total rounds to zero cents is refused the same way. Otherwise ONE
+        ``PUT /v1/admin/project-budget-groups/{group_id}`` sends ``{"total_amount": ...}`` rounded
+        to cents, with no categories. The platform rescales the categories. The returned total is
+        the one in the PUT answer, not the difference computed here.
+
+        The write is an absolute set, not a delta, and is last-write-wins. After a lost answer,
+        do not send the call again blindly: re-read the group with ``get_budget`` and compare its
+        ``total_amount`` with the total you meant to reach, then send only if it has not moved. A
+        second send after the first one landed lowers the total twice.
+
+        A category whose ``provider_sync_status`` is ``FAILED`` in the answer does not fail the
+        call: the total is returned and the cap has not moved at the provider for that category.
+        Read the group with ``get_budget`` to see which categories failed.
+
+        Args:
+            project: The project name.
+            amount: Positive finite amount to take off the total.
+
+        Returns:
+            The group's total after the write, from the PUT answer.
+
+        Raises:
+            ProjectBudgetError: kind ``invalid_request`` for a bad amount, for an amount that
+                leaves no budget (use ``remove``), or for a 400 or 409 of the write (with the
+                platform's reason); ``no_budget``; ``unavailable`` or ``access_denied`` for a
+                403, with ``project`` set.
+            NotFoundError: The project does not exist.
+            requests.exceptions.HTTPError: Any other platform failure, unchanged.
+        """
+        require_positive(amount, "amount")
+        group = self._resolve(project)
+        if amount >= group.total_amount:
+            raise ProjectBudgetError(
+                "invalid_request",
+                f"amount {amount} is not below the budget total {group.total_amount} of "
+                f"project {project}. To take the whole budget away, use remove.",
+                project=project,
+            )
+        total = round_cents(group.total_amount - amount)
+        if total <= 0:
+            raise ProjectBudgetError(
+                "invalid_request",
+                f"the total of project {project} would be zero after rounding to cents. "
+                "To take the whole budget away, use remove.",
+                project=project,
+            )
+        return self._put_total(group, total, project)
+
     def _put_total(
         self, group: ProjectBudgetGroup, total: float, project: str
     ) -> float:
