@@ -39,6 +39,7 @@ from .project_budget_errors import (
 from .project_budget_rules import (
     _is_finite,
     active_group,
+    explicit_split,
     require_positive,
     resolve_amounts,
     resolve_split,
@@ -613,20 +614,89 @@ class ProjectBudgetGroupsService:
             )
         return self._put_total(group, total, project)
 
+    @_maps_platform_errors
+    def set_total(
+        self,
+        project_name: str,
+        total_amount: float,
+        categories: dict | None = None,
+    ) -> float:
+        """Set the total of the active group of a project, and optionally its split, and return the new total.
+
+        Order: ``total_amount`` must be a positive finite number (no HTTP call otherwise), then the
+        project is checked and its single active group resolved (``no_budget`` when it has none,
+        ``NotFoundError`` when the project does not exist). Without ``categories`` ONE
+        ``PUT /v1/admin/project-budget-groups/{group_id}`` sends ``{"total_amount": ...}`` rounded
+        to cents and the platform rescales the categories. With ``categories`` (a percentage per
+        category), the split is checked after the read: an unknown category, or percentages that do
+        not add up, are refused with ``invalid_request`` and send no write. The part of 100 you do
+        not name goes to ``platform``. Then ONE PUT sends the total and the full split over the
+        categories the group has now. The returned total is the one in the PUT answer.
+
+        A category the group has now and you do not name is sent as 0, which removes that
+        category's budget: the categories you name are the ones the group keeps. The named soft
+        limits are reset to 80% of the new maximum of each category. A category you name that the
+        group does not have yet is added.
+
+        Which writer to use: ``update`` writes by group id, with no project lookup, and rescales a
+        total alone by the platform's rule; the provisioning ``set_budget`` is the platform's
+        provisioning route for a client that provisions projects; this ``set_total`` works by
+        project name and replaces the whole split when you give one.
+
+        The write is an absolute set and is last-write-wins. After a lost answer, do not send the
+        call again blindly: re-read the group with ``get_budget`` and compare its ``total_amount``
+        and categories with what you meant to reach, then send only if they have not moved.
+
+        A category whose ``provider_sync_status`` is ``FAILED`` in the answer does not fail the
+        call: the total is returned and the cap has not moved at the provider for that category.
+        Read the group with ``get_budget`` to see which categories failed.
+
+        Args:
+            project_name: The project name.
+            total_amount: Positive finite new total of the group.
+            categories: Optional mapping of category name to percentage, e.g.
+                ``{"platform": 60, "cli": 40}``. Omit it to keep the platform's rescale.
+
+        Returns:
+            The group's total after the write, from the PUT answer.
+
+        Raises:
+            ProjectBudgetError: kind ``invalid_request`` for a bad total, a bad split, or a 400
+                or 409 of the write (with the platform's reason); ``no_budget``; ``unavailable``
+                or ``access_denied`` for a 403, with ``project`` set.
+            NotFoundError: The project does not exist.
+            requests.exceptions.HTTPError: Any other platform failure, unchanged.
+        """
+        require_positive(total_amount, "total_amount")
+        group = self._resolve(project_name)
+        total = round_cents(total_amount)
+        if not categories:
+            return self._put_total(group, total, project_name)
+        split = explicit_split(categories, [c.category for c in group.categories])
+        wrapped = {name: {"pct": pct} for name, pct in split.items()}
+        return self._put_total(group, total, project_name, wrapped)
+
     def _put_total(
-        self, group: ProjectBudgetGroup, total: float, project: str
+        self,
+        group: ProjectBudgetGroup,
+        total: float,
+        project: str,
+        categories: dict | None = None,
     ) -> float:
         """The one total write of the project-name operations; returns the total of the answer.
 
-        PUTs ``{"total_amount": total}`` to the group. A failure is mapped with
-        ``map_set_total_error`` and raised with ``project`` set; an unmapped one is re-raised as
-        it came. It does not go through ``update``, which keeps raw errors.
+        PUTs ``{"total_amount": total}`` (and ``categories`` when given) to the group. A failure
+        is mapped with ``map_set_total_error`` and raised with ``project`` set; an unmapped one is
+        re-raised as it came. It does not go through ``update``, which keeps raw errors.
         """
+        body: dict[str, Any] = {"total_amount": total}
+        if categories is not None:
+            body["categories"] = categories
         try:
             answer = self._api.put(
                 f"{_GROUPS_PATH}/{quote(group.group_id, safe='')}",
                 dict,
-                json_data={"total_amount": total},
+                json_data=body,
                 wrap_response=False,
             )
         except requests.exceptions.HTTPError as error:

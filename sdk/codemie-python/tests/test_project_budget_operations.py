@@ -348,3 +348,99 @@ def test_a_400_of_the_decrease_write_is_invalid_request_with_the_platform_reason
     assert raised.value.project == "p"
     assert raised.value.status == 400
     assert "total below spend" in raised.value.reason
+
+
+def _set_total(service, api, total, categories=None, project="p"):
+    """Run set_total with GET routed by ``api`` and PUT answering ``api.put_response``."""
+    with (
+        patch("codemie_sdk.utils.http.requests.get", side_effect=api.get),
+        patch(
+            "codemie_sdk.utils.http.requests.put", return_value=api.put_response
+        ) as put,
+    ):
+        try:
+            result = service.set_total(project, total, categories=categories)
+        finally:
+            api.put = put
+    return result
+
+
+_THREE_CATEGORIES = [
+    _category("b-platform", "platform"),
+    _category("b-cli", "cli"),
+    _category("b-premium", "premium_models"),
+]
+
+
+def test_set_total_with_categories_puts_the_full_split_and_returns_the_new_total(
+    service,
+):
+    api = Api(
+        groups=[_group(2000, categories=_THREE_CATEGORIES)],
+        put_response=_response(200, _group(1500)),
+    )
+
+    result = _set_total(service, api, 1500, categories={"cli": 40})
+
+    assert result == 1500
+    assert api.put.call_count == 1
+    assert api.put.call_args.kwargs["url"] == _PUT_URL
+    assert api.put.call_args.kwargs["json"] == {
+        "total_amount": 1500,
+        "categories": {
+            "platform": {"pct": 60},
+            "cli": {"pct": 40},
+            "premium_models": {"pct": 0},
+        },
+    }
+
+
+def test_set_total_without_categories_puts_the_total_only(service):
+    api = Api(put_response=_response(200, _group(1500)))
+
+    result = _set_total(service, api, 1500)
+
+    assert result == 1500
+    assert api.put.call_count == 1
+    assert api.put.call_args.kwargs["json"] == {"total_amount": 1500}
+    assert "categories" not in api.put.call_args.kwargs["json"]
+
+
+@pytest.mark.parametrize("total", [0, -5, float("nan"), float("inf"), True, "5"])
+def test_set_total_refuses_a_bad_total_before_any_http_call(service, total):
+    with (
+        patch("codemie_sdk.utils.http.requests.get") as get,
+        patch("codemie_sdk.utils.http.requests.put") as put,
+    ):
+        with pytest.raises(ProjectBudgetError) as raised:
+            service.set_total("p", total)
+    assert raised.value.kind == "invalid_request"
+    assert not get.called
+    assert not put.called
+
+
+def test_set_total_refuses_an_unknown_category_and_sends_no_put(service):
+    api = Api()
+    with (
+        patch("codemie_sdk.utils.http.requests.get", side_effect=api.get),
+        patch("codemie_sdk.utils.http.requests.put") as put,
+        pytest.raises(ProjectBudgetError) as raised,
+    ):
+        service.set_total("p", 1500, categories={"bogus": 40})
+
+    assert raised.value.kind == "invalid_request"
+    assert "bogus" in str(raised.value)
+    assert not put.called
+
+
+def test_a_409_of_the_set_total_write_is_invalid_request_with_the_platform_reason(
+    service,
+):
+    api = Api(put_response=_response(409, {"error": {"message": "total below spend"}}))
+    with pytest.raises(ProjectBudgetError) as raised:
+        _set_total(service, api, 1500, categories={"cli": 40})
+
+    assert raised.value.kind == "invalid_request"
+    assert raised.value.project == "p"
+    assert raised.value.status == 409
+    assert "total below spend" in raised.value.reason
