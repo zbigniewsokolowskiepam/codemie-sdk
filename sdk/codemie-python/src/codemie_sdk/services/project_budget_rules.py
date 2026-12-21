@@ -164,8 +164,26 @@ def resolve_amounts(
 
 
 def round_cents(value: float) -> float:
-    """Round to the nearest cent (two decimals), halves up."""
-    return math.floor(value * 100 + 0.5) / 100
+    """Round to the nearest cent (two decimals), halves up.
+
+    Raises:
+        ProjectBudgetError: kind ``invalid_request`` when the cents overflow a float.
+    """
+    try:
+        cents = math.floor(value * 100 + 0.5)
+    except OverflowError as error:
+        raise _invalid("amount is too large to round to cents") from error
+    return cents / 100
+
+
+def require_cent(value: float, name: str) -> None:
+    """Refuse an amount that rounds to zero cents.
+
+    Raises:
+        ProjectBudgetError: kind ``invalid_request``.
+    """
+    if round_cents(value) == 0:
+        raise _invalid(f"{name} must be at least one cent")
 
 
 def require_positive(value: Any, name: str) -> None:

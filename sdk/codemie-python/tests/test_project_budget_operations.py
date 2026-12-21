@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from pydantic import ValidationError
 
 from codemie_sdk.exceptions import NotFoundError
 from codemie_sdk.models.project_budget import ProjectBudgetError
@@ -122,7 +123,7 @@ def test_increase_puts_one_total_only_body_and_returns_the_new_total(service):
 
     result = _increase(service, api, 500)
 
-    assert result == 2500
+    assert result.total_amount == 2500
     assert api.put.call_count == 1
     assert api.put.call_args.kwargs["url"] == _PUT_URL
     assert api.put.call_args.kwargs["json"] == {"total_amount": 2500}
@@ -160,7 +161,9 @@ def test_increase_returns_the_total_when_the_answer_has_a_failed_category(servic
     )
     api = Api(put_response=_response(200, answer))
 
-    assert _increase(service, api, 500) == 2500
+    group = _increase(service, api, 500)
+    assert group.total_amount == 2500
+    assert group.categories[1].provider_sync_status == "FAILED"
 
 
 def test_increase_raises_no_budget_and_writes_nothing_without_an_active_group(service):
@@ -240,7 +243,7 @@ def test_decrease_puts_one_total_only_body_and_returns_the_new_total(service):
 
     result = _decrease(service, api, 500)
 
-    assert result == 1500
+    assert result.total_amount == 1500
     assert api.put.call_count == 1
     assert api.put.call_args.kwargs["url"] == _PUT_URL
     assert api.put.call_args.kwargs["json"] == {"total_amount": 1500}
@@ -311,7 +314,9 @@ def test_decrease_returns_the_total_when_the_answer_has_a_failed_category(servic
     )
     api = Api(put_response=_response(200, answer))
 
-    assert _decrease(service, api, 500) == 1500
+    group = _decrease(service, api, 500)
+    assert group.total_amount == 1500
+    assert group.categories[1].provider_sync_status == "FAILED"
 
 
 def test_decrease_raises_no_budget_and_writes_nothing_without_an_active_group(service):
@@ -382,7 +387,7 @@ def test_set_total_with_categories_puts_the_full_split_and_returns_the_new_total
 
     result = _set_total(service, api, 1500, categories={"cli": 40})
 
-    assert result == 1500
+    assert result.total_amount == 1500
     assert api.put.call_count == 1
     assert api.put.call_args.kwargs["url"] == _PUT_URL
     assert api.put.call_args.kwargs["json"] == {
@@ -400,7 +405,7 @@ def test_set_total_without_categories_puts_the_total_only(service):
 
     result = _set_total(service, api, 1500)
 
-    assert result == 1500
+    assert result.total_amount == 1500
     assert api.put.call_count == 1
     assert api.put.call_args.kwargs["json"] == {"total_amount": 1500}
     assert "categories" not in api.put.call_args.kwargs["json"]
@@ -444,3 +449,84 @@ def test_a_409_of_the_set_total_write_is_invalid_request_with_the_platform_reaso
     assert raised.value.project == "p"
     assert raised.value.status == 409
     assert "total below spend" in raised.value.reason
+
+
+def test_the_returned_group_is_the_answer_not_the_sum_computed_here(service):
+    api = Api(put_response=_response(200, _group(2400)))
+    assert _increase(service, api, 500).total_amount == 2400
+
+    api = Api(put_response=_response(200, _group(1400)))
+    assert _decrease(service, api, 500).total_amount == 1400
+
+    api = Api(put_response=_response(200, _group(1600)))
+    assert _set_total(service, api, 1500).total_amount == 1600
+
+
+def test_set_total_sends_a_caller_total_of_more_than_two_decimals_as_given(service):
+    api = Api(put_response=_response(200, _group(1500.005)))
+
+    _set_total(service, api, 1500.005)
+
+    assert api.put.call_args.kwargs["json"] == {"total_amount": 1500.005}
+
+
+@pytest.mark.parametrize("amount", [0.001, 0.004])
+@pytest.mark.parametrize("method", ["increase", "decrease", "set_total"])
+def test_a_sub_cent_amount_or_total_is_refused_before_any_http_call(
+    service, method, amount
+):
+    with (
+        patch("codemie_sdk.utils.http.requests.get") as get,
+        patch("codemie_sdk.utils.http.requests.put") as put,
+    ):
+        with pytest.raises(ProjectBudgetError) as raised:
+            getattr(service, method)("p", amount)
+    assert raised.value.kind == "invalid_request"
+    assert not get.called
+    assert not put.called
+
+
+def test_a_computed_total_too_large_to_round_is_refused_before_the_write(service):
+    api = Api(groups=[_group(2000)])
+
+    with pytest.raises(ProjectBudgetError) as raised:
+        _increase(service, api, 1e307)
+
+    assert raised.value.kind == "invalid_request"
+    assert not api.put.called
+
+
+def test_a_keyword_project_on_a_403_read_is_set_on_the_error(service):
+    api = Api(detail_status=403)
+    with (
+        patch("codemie_sdk.utils.http.requests.get", side_effect=api.get),
+        pytest.raises(ProjectBudgetError) as raised,
+    ):
+        service.increase(project="p", amount=500)
+
+    assert raised.value.kind == "access_denied"
+    assert raised.value.project == "p"
+
+
+def test_an_answer_that_cannot_be_read_after_the_write_surfaces_the_raw_error(service):
+    api = Api(put_response=_response(200, {"bogus": True}))
+
+    with pytest.raises(ValidationError):
+        _increase(service, api, 500)
+
+    assert api.put.call_count == 1
+
+
+def test_a_transport_failure_after_the_send_surfaces_the_raw_error(service):
+    api = Api()
+    with (
+        patch("codemie_sdk.utils.http.requests.get", side_effect=api.get),
+        patch(
+            "codemie_sdk.utils.http.requests.put",
+            side_effect=requests.exceptions.ConnectionError("connection reset"),
+        ) as put,
+        pytest.raises(requests.exceptions.ConnectionError),
+    ):
+        service.increase("p", 500)
+
+    assert put.call_count == 1
