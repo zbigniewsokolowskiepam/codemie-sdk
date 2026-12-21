@@ -32,14 +32,17 @@ from ..models.project_budget import (
 from ..utils import ApiRequestHandler, TokenSource
 from .project import ProjectService
 from .project_budget_errors import (
+    map_set_total_error,
     map_typed_error,
     platform_reason,
 )
 from .project_budget_rules import (
     _is_finite,
     active_group,
+    require_positive,
     resolve_amounts,
     resolve_split,
+    round_cents,
     validate_assign,
 )
 
@@ -514,6 +517,68 @@ class ProjectBudgetGroupsService:
             json_data=payload,
             wrap_response=False,
         )
+
+    @_maps_platform_errors
+    def increase(self, project: str, amount: float) -> float:
+        """Raise the total of the active group of a project by ``amount`` and return the new total.
+
+        Order: ``amount`` must be a positive finite number (no HTTP call otherwise), then the
+        project is checked and its single active group resolved (``no_budget`` when it has none,
+        ``NotFoundError`` when the project does not exist), the group's ``total_amount`` is read,
+        and ONE ``PUT /v1/admin/project-budget-groups/{group_id}`` sends ``{"total_amount": ...}``
+        rounded to cents, with no categories. The platform rescales the categories. The returned
+        total is the one in the PUT answer, not the sum computed here.
+
+        The write is an absolute set, not a delta, and is last-write-wins. After a lost answer,
+        do not send the call again blindly: re-read the group with ``get_budget`` and compare its
+        ``total_amount`` with the total you meant to reach, then send only if it has not moved. A
+        second send after the first one landed adds the amount twice.
+
+        A category whose ``provider_sync_status`` is ``FAILED`` in the answer does not fail the
+        call: the total is returned and the cap has not moved at the provider for that category.
+        Read the group with ``get_budget`` to see which categories failed.
+
+        Args:
+            project: The project name.
+            amount: Positive finite amount to add to the total.
+
+        Returns:
+            The group's total after the write, from the PUT answer.
+
+        Raises:
+            ProjectBudgetError: kind ``invalid_request`` for a bad amount, or for a 400 or 409 of
+                the write (with the platform's reason); ``no_budget``; ``unavailable`` or
+                ``access_denied`` for a 403, with ``project`` set.
+            NotFoundError: The project does not exist.
+            requests.exceptions.HTTPError: Any other platform failure, unchanged.
+        """
+        require_positive(amount, "amount")
+        group = self._resolve(project)
+        return self._put_total(group, round_cents(group.total_amount + amount), project)
+
+    def _put_total(
+        self, group: ProjectBudgetGroup, total: float, project: str
+    ) -> float:
+        """The one total write of the project-name operations; returns the total of the answer.
+
+        PUTs ``{"total_amount": total}`` to the group. A failure is mapped with
+        ``map_set_total_error`` and raised with ``project`` set; an unmapped one is re-raised as
+        it came. It does not go through ``update``, which keeps raw errors.
+        """
+        try:
+            answer = self._api.put(
+                f"{_GROUPS_PATH}/{quote(group.group_id, safe='')}",
+                dict,
+                json_data={"total_amount": total},
+                wrap_response=False,
+            )
+        except requests.exceptions.HTTPError as error:
+            mapped = map_set_total_error(error)
+            if mapped is None:
+                raise
+            mapped.project = project
+            raise mapped from error
+        return ProjectBudgetGroup.model_validate(answer).total_amount
 
     def _update_raw(self, group_id: str, body: dict) -> dict:
         """Update a project budget group with an arbitrary request body.
