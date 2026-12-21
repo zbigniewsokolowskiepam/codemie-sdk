@@ -16,7 +16,14 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "@jest/globals";
 import { ProjectBudgetError, type ProjectBudgetGroup } from "../../../src/models/projectBudget";
-import { activeGroup, resolveSplit, validateAssign } from "../../../src/utils/projectBudgetRules";
+import {
+  activeGroup,
+  explicitSplit,
+  requirePositive,
+  resolveSplit,
+  roundCents,
+  validateAssign,
+} from "../../../src/utils/projectBudgetRules";
 
 interface SplitCase {
   name: string;
@@ -130,5 +137,59 @@ describe("activeGroup", () => {
     expect(thrown).toBeInstanceOf(ProjectBudgetError);
     expect(thrown?.kind).toBe("multiple_active_groups");
     expect(thrown?.project).toBe("demo");
+  });
+});
+
+describe("roundCents", () => {
+  it("rounds a float artifact to two decimals", () => {
+    expect(roundCents(0.1 + 0.2)).toBe(0.3);
+    expect(roundCents(1.005 * 100 + 0.1)).toBe(100.6);
+    expect(roundCents(10.126)).toBe(10.13);
+  });
+});
+
+describe("requirePositive", () => {
+  const kindOf = (value: number): string | undefined => {
+    try {
+      requirePositive(value, "amount");
+    } catch (e) {
+      return (e as ProjectBudgetError).kind;
+    }
+    return undefined;
+  };
+
+  it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    "refuses %s with invalid_request",
+    (value) => {
+      expect(kindOf(value)).toBe("invalid_request");
+    },
+  );
+
+  it("accepts a positive finite value", () => {
+    expect(kindOf(0.01)).toBeUndefined();
+  });
+});
+
+describe("explicitSplit", () => {
+  const current = ["platform", "cli", "premium_models"];
+
+  it("gives the remainder to platform and 0 to a category not returned", () => {
+    expect(explicitSplit({ cli: 40 }, current)).toEqual({
+      platform: 60,
+      cli: 40,
+      premium_models: 0,
+    });
+  });
+
+  it("adds 0 for each current category the split leaves out", () => {
+    expect(explicitSplit(undefined, current)).toEqual({
+      platform: 100,
+      cli: 0,
+      premium_models: 0,
+    });
+  });
+
+  it("refuses what resolveSplit refuses", () => {
+    expect(() => explicitSplit({ platform: 0 }, current)).toThrow(ProjectBudgetError);
   });
 });
