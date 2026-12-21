@@ -118,7 +118,7 @@ def _increase(service, api, amount, project="p"):
     return result
 
 
-def test_increase_puts_one_total_only_body_and_returns_the_new_total(service):
+def test_increase_puts_one_total_delta_body_and_returns_the_new_total(service):
     api = Api(put_response=_response(200, _group(2500)))
 
     result = _increase(service, api, 500)
@@ -126,7 +126,7 @@ def test_increase_puts_one_total_only_body_and_returns_the_new_total(service):
     assert result.total_amount == 2500
     assert api.put.call_count == 1
     assert api.put.call_args.kwargs["url"] == _PUT_URL
-    assert api.put.call_args.kwargs["json"] == {"total_amount": 2500}
+    assert api.put.call_args.kwargs["json"] == {"total_delta": 500}
     assert "categories" not in api.put.call_args.kwargs["json"]
 
 
@@ -143,12 +143,12 @@ def test_increase_refuses_a_bad_amount_before_any_http_call(service, amount):
     assert not put.called
 
 
-def test_increase_rounds_the_sum_to_cents(service):
+def test_increase_rounds_the_amount_to_cents(service):
     api = Api(groups=[_group(0.1)], put_response=_response(200, _group(0.3)))
 
     _increase(service, api, 0.2)
 
-    assert api.put.call_args.kwargs["json"] == {"total_amount": 0.3}
+    assert api.put.call_args.kwargs["json"] == {"total_delta": 0.2}
 
 
 def test_increase_returns_the_total_when_the_answer_has_a_failed_category(service):
@@ -238,7 +238,7 @@ def _decrease(service, api, amount, project="p"):
     return result
 
 
-def test_decrease_puts_one_total_only_body_and_returns_the_new_total(service):
+def test_decrease_puts_one_total_delta_body_and_returns_the_new_total(service):
     api = Api(put_response=_response(200, _group(1500)))
 
     result = _decrease(service, api, 500)
@@ -246,7 +246,7 @@ def test_decrease_puts_one_total_only_body_and_returns_the_new_total(service):
     assert result.total_amount == 1500
     assert api.put.call_count == 1
     assert api.put.call_args.kwargs["url"] == _PUT_URL
-    assert api.put.call_args.kwargs["json"] == {"total_amount": 1500}
+    assert api.put.call_args.kwargs["json"] == {"total_delta": -500}
     assert "categories" not in api.put.call_args.kwargs["json"]
 
 
@@ -296,12 +296,12 @@ def test_decrease_to_a_total_that_rounds_to_zero_is_refused_after_the_read(servi
     assert not put.called
 
 
-def test_decrease_rounds_the_difference_to_cents(service):
+def test_decrease_rounds_the_amount_to_cents(service):
     api = Api(groups=[_group(0.3)], put_response=_response(200, _group(0.1)))
 
     _decrease(service, api, 0.2)
 
-    assert api.put.call_args.kwargs["json"] == {"total_amount": 0.1}
+    assert api.put.call_args.kwargs["json"] == {"total_delta": -0.2}
 
 
 def test_decrease_returns_the_total_when_the_answer_has_a_failed_category(service):

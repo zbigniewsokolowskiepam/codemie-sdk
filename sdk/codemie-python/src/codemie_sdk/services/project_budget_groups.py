@@ -529,16 +529,14 @@ class ProjectBudgetGroupsService:
 
         Order: ``amount`` must be a positive finite number (no HTTP call otherwise), then the
         project is checked and its single active group resolved (``no_budget`` when it has none,
-        ``NotFoundError`` when the project does not exist), the group's ``total_amount`` is read,
-        and ONE ``PUT /v1/admin/project-budget-groups/{group_id}`` sends ``{"total_amount": ...}``
-        rounded to cents, with no categories. The platform rescales the categories. The returned
-        group is the PUT answer: its ``total_amount`` is the new total, not the sum computed here.
-
-        The write is an absolute set, not a delta, and is last-write-wins. After a lost answer,
-        do not send the call again blindly: re-read the group with ``get_budget`` and compare its
-        ``total_amount`` with the total you meant to reach, then send only if it has not moved. A
-        second send after the first one landed adds the amount twice.
-
+        ``NotFoundError`` when the project does not exist), and ONE
+        ``PUT /v1/admin/project-budget-groups/{group_id}`` sends ``{"total_delta": amount}`` rounded
+        to cents. The platform adds the delta to the total it reads under the group's row lock, so
+        two concurrent increases both apply. The platform rescales the categories. The returned
+        group is the PUT answer: its ``total_amount`` is the new total. After a lost answer, do not
+        send the call again blindly: re-read the group with ``get_budget`` and compare its
+        ``total_amount`` with the total you expect, then send only if it has not moved. A second
+        send after the first one landed adds the amount twice.
         A category whose ``provider_sync_status`` is ``FAILED`` in the answer does not fail the
         call: the group is returned with that status, and the cap has not moved at the provider for
         that category.
@@ -561,7 +559,7 @@ class ProjectBudgetGroupsService:
         require_positive(amount, "amount")
         require_cent(amount, "amount")
         group = self._resolve(project)
-        return self._put_total(group, round_cents(group.total_amount + amount), project)
+        return self._put_delta(group, round_cents(amount), project)
 
     @_maps_platform_errors
     def decrease(self, project: str, amount: float) -> ProjectBudgetGroup:
@@ -573,15 +571,13 @@ class ProjectBudgetGroupsService:
         read. An ``amount`` equal to or above that total is refused with ``invalid_request`` after
         the read and sends no write: to take the whole budget away, call ``remove``. A decrease
         whose new total rounds to zero cents is refused the same way. Otherwise ONE
-        ``PUT /v1/admin/project-budget-groups/{group_id}`` sends ``{"total_amount": ...}`` rounded
-        to cents, with no categories. The platform rescales the categories. The returned group is
-        the PUT answer: its ``total_amount`` is the new total, not the difference computed here.
-
-        The write is an absolute set, not a delta, and is last-write-wins. After a lost answer,
-        do not send the call again blindly: re-read the group with ``get_budget`` and compare its
-        ``total_amount`` with the total you meant to reach, then send only if it has not moved. A
-        second send after the first one landed lowers the total twice.
-
+        ``PUT /v1/admin/project-budget-groups/{group_id}`` sends ``{"total_delta": -amount}`` rounded
+        to cents. The platform subtracts it from the total it reads under the group's row lock, so
+        two concurrent decreases both apply. The platform rescales the categories. The returned
+        group is the PUT answer: its ``total_amount`` is the new total. After a lost answer, do not
+        send the call again blindly: re-read the group with ``get_budget`` and compare its
+        ``total_amount`` with the total you expect, then send only if it has not moved. A second
+        send after the first one landed lowers the total twice.
         A category whose ``provider_sync_status`` is ``FAILED`` in the answer does not fail the
         call: the group is returned with that status, and the cap has not moved at the provider for
         that category.
@@ -620,7 +616,7 @@ class ProjectBudgetGroupsService:
                 "To take the whole budget away, use remove.",
                 project=project,
             )
-        return self._put_total(group, total, project)
+        return self._put_delta(group, -round_cents(amount), project)
 
     @_maps_platform_errors
     def set_total(
@@ -693,17 +689,29 @@ class ProjectBudgetGroupsService:
         project: str,
         categories: dict | None = None,
     ) -> ProjectBudgetGroup:
-        """The one total write of the project-name operations; returns the group of the answer.
-
-        PUTs ``{"total_amount": total}`` (and ``categories`` when given) to the group. A failure
-        is mapped with ``map_set_total_error`` and raised with ``project`` set; an unmapped one is
-        re-raised as it came. An answer that cannot be read after the write, or a transport failure
-        after it was sent, surfaces the raw error: the write may have landed, so re-read with
-        ``get_budget`` before a retry. It does not go through ``update``, which keeps raw errors.
-        """
+        """Set the total of the group to ``total`` (and ``categories`` when given). Used by ``set_total``."""
         body: dict[str, Any] = {"total_amount": total}
         if categories is not None:
             body["categories"] = categories
+        return self._write_total(group, body, project)
+
+    def _put_delta(
+        self, group: ProjectBudgetGroup, delta: float, project: str
+    ) -> ProjectBudgetGroup:
+        """Add ``delta`` (negative to lower) to the group total. The platform applies it under the group lock."""
+        return self._write_total(group, {"total_delta": delta}, project)
+
+    def _write_total(
+        self, group: ProjectBudgetGroup, body: dict[str, Any], project: str
+    ) -> ProjectBudgetGroup:
+        """The one total write of the project-name operations; returns the group of the answer.
+
+        PUTs ``body`` to the group. A failure is mapped with ``map_set_total_error`` and raised with
+        ``project`` set; an unmapped one is re-raised as it came. An answer that cannot be read after
+        the write, or a transport failure after it was sent, surfaces the raw error: the write may
+        have landed, so re-read with ``get_budget`` before a retry. It does not go through ``update``,
+        which keeps raw errors.
+        """
         try:
             answer = self._api.put(
                 f"{_GROUPS_PATH}/{quote(group.group_id, safe='')}",

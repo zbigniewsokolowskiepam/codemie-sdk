@@ -84,7 +84,7 @@ describe("ProjectBudgetGroupService.increase", () => {
     service = new ProjectBudgetGroupService(config);
   });
 
-  it("puts one total-only body of the read total plus the amount and returns the new total", async () => {
+  it("puts one total_delta body with the amount and returns the new total", async () => {
     routeGets([group(2000)]);
     api.put.mockResolvedValue(group(2500));
 
@@ -92,7 +92,7 @@ describe("ProjectBudgetGroupService.increase", () => {
 
     expect(result.total_amount).toBe(2500);
     expect(api.put).toHaveBeenCalledTimes(1);
-    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_amount: 2500 });
+    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_delta: 500 });
     expect(api.put.mock.calls[0][1]).not.toHaveProperty("categories");
   });
 
@@ -108,13 +108,13 @@ describe("ProjectBudgetGroupService.increase", () => {
     },
   );
 
-  it("rounds the sum to cents", async () => {
+  it("rounds the amount to cents", async () => {
     routeGets([group(0.1)]);
     api.put.mockResolvedValue(group(0.3));
 
     await service.increase("p", 0.2);
 
-    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_amount: 0.3 });
+    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_delta: 0.2 });
   });
 
   it("returns the total and does not throw when the answer has a FAILED category", async () => {
@@ -192,7 +192,7 @@ describe("ProjectBudgetGroupService.decrease", () => {
     service = new ProjectBudgetGroupService(config);
   });
 
-  it("puts one total-only body of the read total minus the amount and returns the new total", async () => {
+  it("puts one total_delta body with minus the amount and returns the new total", async () => {
     routeGets([group(2000)]);
     api.put.mockResolvedValue(group(1500));
 
@@ -200,7 +200,7 @@ describe("ProjectBudgetGroupService.decrease", () => {
 
     expect(result.total_amount).toBe(1500);
     expect(api.put).toHaveBeenCalledTimes(1);
-    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_amount: 1500 });
+    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_delta: -500 });
     expect(api.put.mock.calls[0][1]).not.toHaveProperty("categories");
   });
 
@@ -242,13 +242,13 @@ describe("ProjectBudgetGroupService.decrease", () => {
     expect(api.put).not.toHaveBeenCalled();
   });
 
-  it("rounds the difference to cents", async () => {
+  it("rounds the amount to cents", async () => {
     routeGets([group(0.3)]);
     api.put.mockResolvedValue(group(0.1));
 
     await service.decrease("p", 0.2);
 
-    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_amount: 0.1 });
+    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_delta: -0.2 });
   });
 
   it("returns the total and does not throw when the answer has a FAILED category", async () => {

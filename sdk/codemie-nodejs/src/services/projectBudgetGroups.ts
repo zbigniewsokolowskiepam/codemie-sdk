@@ -264,7 +264,7 @@ export class ProjectBudgetGroupService {
     requireCentAmount(amount, "amount");
     return this.guard(project, async () => {
       const active = await this.resolve(project);
-      return this.writeTotal(active, roundCents(active.total_amount + amount), project);
+      return this.writeDelta(active, roundCents(amount), project);
     });
   }
 
@@ -314,7 +314,7 @@ export class ProjectBudgetGroupService {
           { project },
         );
       }
-      return this.writeTotal(active, total, project);
+      return this.writeDelta(active, -roundCents(amount), project);
     });
   }
 
@@ -391,6 +391,18 @@ export class ProjectBudgetGroupService {
   ): Promise<ProjectBudgetGroup> {
     const body: Record<string, unknown> = { total_amount: total };
     if (categories !== undefined) body.categories = categories;
+    return this.sendGroupWrite(active, body, project);
+  }
+
+  private async writeDelta(active: ProjectBudgetGroup, delta: number, project: string): Promise<ProjectBudgetGroup> {
+    return this.sendGroupWrite(active, { total_delta: delta }, project);
+  }
+
+  private async sendGroupWrite(
+    active: ProjectBudgetGroup,
+    body: Record<string, unknown>,
+    project: string,
+  ): Promise<ProjectBudgetGroup> {
     let answer: unknown;
     try {
       answer = await this.api.put<unknown>(`${GROUPS_PATH}/${enc(active.group_id)}`, body);
