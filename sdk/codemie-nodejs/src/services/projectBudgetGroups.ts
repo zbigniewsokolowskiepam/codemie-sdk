@@ -71,7 +71,7 @@ const alreadyHasBudget = (
   const reason = cause instanceof ApiError ? reasonOf(cause) : undefined;
   const message = hasUngrouped
     ? `project has budgets outside any budget group: ${project}${reason ? `. ${reason}` : ""}`
-    : `project already has a budget: ${project}. Assign refuses a project that already has a budget. Change it with increase, decrease or set total (not yet available in this SDK).`;
+    : `project already has a budget: ${project}. Assign refuses a project that already has a budget. Change it with increase, decrease or set total, which this SDK does not offer by project name yet.`;
   return new ProjectBudgetError("already_has_budget", message, {
     project,
     cause,
