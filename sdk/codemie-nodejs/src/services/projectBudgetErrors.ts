@@ -91,6 +91,24 @@ export function mapGroupBudgetError(error: unknown): unknown {
 }
 
 /**
+ * Map a failure of a set-total write. A 400 or a 409 becomes `invalid_request` with the platform's
+ * reason and the project (a 409 on an explicit split is a bad request). A 403 maps as in
+ * `mapBudgetError`. Anything else, a 404 included, is returned unchanged. Never throws.
+ */
+export function mapSetTotalError(error: unknown, project?: string): unknown {
+  if (error instanceof ApiError && (error.statusCode === 400 || error.statusCode === 409)) {
+    const reason = reasonOf(error);
+    return new ProjectBudgetError("invalid_request", reason ?? error.message, {
+      project,
+      cause: error,
+      status: error.statusCode,
+      reason,
+    });
+  }
+  return mapBudgetError(error, project);
+}
+
+/**
  * Map a failure of the project list. Only the enforcement answer changes: a 400 to a call that
  * sent a budget filter, whose reason says budget enforcement is not configured. Anything else is
  * returned unchanged. Never throws.

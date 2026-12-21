@@ -17,7 +17,11 @@ import path from "node:path";
 import { describe, expect, it, jest } from "@jest/globals";
 import { ApiError, NotFoundError } from "../../../src/exceptions";
 import { ProjectBudgetError } from "../../../src/models/projectBudget";
-import { mapBudgetError, mapProjectListError } from "../../../src/services/projectBudgetErrors";
+import {
+  mapBudgetError,
+  mapProjectListError,
+  mapSetTotalError,
+} from "../../../src/services/projectBudgetErrors";
 import { ProjectBudgetGroupService } from "../../../src/services/projectBudgetGroups";
 import { ApiRequestHandler } from "../../../src/utils/http";
 
@@ -235,5 +239,59 @@ describe("mapProjectListError", () => {
   it("passes a non-API error through unchanged", () => {
     const original = new Error("timeout");
     expect(mapProjectListError(original, true)).toBe(original);
+  });
+});
+
+describe("mapSetTotalError", () => {
+  const withReason = (status: number, message: string): ApiError =>
+    new ApiError("API request failed", status, undefined, undefined, { error: { message } });
+
+  it.each([400, 409])("maps a %i to invalid_request with the platform reason", (status) => {
+    const error = withReason(status, "Split does not add up to the total");
+    const mapped = mapSetTotalError(error, "demo") as ProjectBudgetError;
+    expect(mapped).toBeInstanceOf(ProjectBudgetError);
+    expect(mapped.kind).toBe("invalid_request");
+    expect(mapped.status).toBe(status);
+    expect(mapped.reason).toBe("Split does not add up to the total");
+    expect(mapped.message).toBe("Split does not add up to the total");
+    expect(mapped.project).toBe("demo");
+    expect(mapped.cause).toBe(error);
+  });
+
+  it("falls back to the SDK message when a 400 has no body", () => {
+    const mapped = mapSetTotalError(new ApiError("Bad request here", 400), "demo") as ProjectBudgetError;
+    expect(mapped.kind).toBe("invalid_request");
+    expect(mapped.message).toBe("Bad request here");
+    expect(mapped.reason).toBeUndefined();
+  });
+
+  it("maps a 403 as mapBudgetError does", () => {
+    const off = new ApiError("x", 403, {
+      error: { message: "Feature not available", details: "Budget management is off" },
+    });
+    const denied = new ApiError("x", 403, { error: { message: "Only maintainers" } });
+    for (const error of [off, denied]) {
+      const mapped = mapSetTotalError(error, "demo") as ProjectBudgetError;
+      const expected = mapBudgetError(error, "demo") as ProjectBudgetError;
+      expect(mapped.kind).toBe(expected.kind);
+      expect(mapped.status).toBe(403);
+      expect(mapped.project).toBe("demo");
+    }
+    expect((mapSetTotalError(off, "demo") as ProjectBudgetError).kind).toBe("unavailable");
+    expect((mapSetTotalError(denied, "demo") as ProjectBudgetError).kind).toBe("access_denied");
+  });
+
+  it("returns a 404 unchanged", () => {
+    const error = new NotFoundError("Budget group", "g1", { body: { error: { message: "gone" } } });
+    expect(mapSetTotalError(error, "demo")).toBe(error);
+  });
+
+  it("returns a 500, a non-API error and a budget error unchanged", () => {
+    const server = withReason(500, "boom");
+    const plain = new Error("connect ECONNREFUSED");
+    const budget = new ProjectBudgetError("no_budget", "project has no budget: demo");
+    expect(mapSetTotalError(server, "demo")).toBe(server);
+    expect(mapSetTotalError(plain, "demo")).toBe(plain);
+    expect(mapSetTotalError(budget, "demo")).toBe(budget);
   });
 });
