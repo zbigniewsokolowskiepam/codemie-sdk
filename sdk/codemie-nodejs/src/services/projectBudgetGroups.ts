@@ -29,6 +29,7 @@ import {
 import { ApiRequestHandler } from "../utils/http";
 import {
   activeGroup,
+  explicitSplit,
   requirePositive,
   resolveAssign,
   roundCents,
@@ -309,6 +310,65 @@ export class ProjectBudgetGroupService {
         );
       }
       return this.writeTotal(active, total, project);
+    });
+  }
+
+  /**
+   * Set the total of the active group of a project, and optionally its category split, and return
+   * the new total.
+   *
+   * Order: `total_amount` must be a positive finite number (no HTTP call otherwise), then the
+   * project is checked and its single active group resolved (`no_budget` when it has none, the
+   * project's `NotFoundError` when it does not exist). Without `categories` ONE
+   * `PUT /v1/admin/project-budget-groups/{group_id}` sends `{ total_amount }` rounded to cents and
+   * the platform rescales the categories. With `categories` (a percentage per category), the split
+   * is checked after the read: an unknown category, or percentages that do not add up, are refused
+   * with `invalid_request` and send no write. The part of 100 you do not name goes to `platform`.
+   * Then ONE PUT sends the total and the full split over the categories the group has now.
+   * The returned total is the one in the PUT answer.
+   *
+   * A category the group has now and you do not name is sent as 0, which removes that category's
+   * budget: the categories you name are the ones the group keeps. The named soft limits are reset
+   * to 80% of the new maximum of each category. A category you name that the group does not have
+   * yet is added.
+   *
+   * Which writer to use: `update` writes by group id, with no project lookup, and rescales a total
+   * alone by the platform's rule; the provisioning `set_budget` is the platform's provisioning
+   * route for a client that provisions projects; this `setTotal` works by project name and
+   * replaces the whole split when you give one.
+   *
+   * The write is an absolute set and is last-write-wins. After a lost answer, do not send the call
+   * again blindly: re-read the group with `getBudget` and compare its `total_amount` and categories
+   * with what you meant to reach, then send only if they have not moved.
+   *
+   * A category whose `provider_sync_status` is `FAILED` in the answer does not fail the call: the
+   * total is returned and the cap has not moved at the provider for that category. Read the group
+   * with `getBudget` to see which categories failed.
+   *
+   * @throws ProjectBudgetError of kind `invalid_request` for a bad total, a bad split, or a 400 or
+   * 409 of the write (with the platform's reason); `no_budget`; `unavailable` or `access_denied`
+   * for a 403. A 404 is thrown as it arrived.
+   */
+  async setTotal(
+    project: string,
+    options: { total_amount: number; categories?: ProjectBudgetSplit },
+  ): Promise<number> {
+    requirePositive(options.total_amount, "total_amount");
+    return this.guard(project, async () => {
+      const active = await this.resolve(project);
+      const total = roundCents(options.total_amount);
+      if (options.categories === undefined || Object.keys(options.categories).length === 0) {
+        return this.writeTotal(active, total, project);
+      }
+      const split = explicitSplit(
+        options.categories,
+        active.categories.map((c) => c.category),
+      );
+      const categories: Record<string, { pct: number }> = {};
+      for (const [name, pct] of Object.entries(split)) {
+        categories[name] = { pct };
+      }
+      return this.writeTotal(active, total, project, categories);
     });
   }
 

@@ -293,3 +293,125 @@ describe("ProjectBudgetGroupService.decrease", () => {
     expect(err.reason).toBe("total too small");
   });
 });
+
+describe("ProjectBudgetGroupService.setTotal", () => {
+  const config = { apiDomain: "https://api.example.com", token: "t" };
+  let service: ProjectBudgetGroupService;
+  // biome-ignore lint/suspicious/noExplicitAny: loose test double of ApiRequestHandler
+  let api: any;
+
+  const threeCategories = [
+    category("b1", "platform"),
+    category("b2", "cli"),
+    category("b3", "premium_models"),
+  ];
+
+  /** Route GET calls: project detail, then the group list. */
+  const routeGets = (items: unknown[], detail: unknown = { name: "p", members: [] }) => {
+    api.get.mockImplementation(async (url: string) => {
+      if (url.startsWith("/v1/projects/")) {
+        if (detail instanceof Error) throw detail;
+        return detail;
+      }
+      if (url === GROUPS) return { items, total: items.length };
+      if (url === "/v1/projects")
+        return { data: [], pagination: { total: 0, page: 0, per_page: 100 } };
+      throw new Error(`unexpected GET ${url}`);
+    });
+  };
+
+  beforeEach(() => {
+    api = { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() };
+    (ApiRequestHandler as unknown as jest.Mock).mockImplementation(() => api);
+    service = new ProjectBudgetGroupService(config);
+  });
+
+  it("sends one PUT with the full split, zero for unnamed categories, and returns the new total", async () => {
+    routeGets([group(1000, { categories: threeCategories })]);
+    api.put.mockResolvedValue(group(1500));
+
+    const result = await service.setTotal("p", { total_amount: 1500, categories: { cli: 40 } });
+
+    expect(result).toBe(1500);
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, {
+      total_amount: 1500,
+      categories: {
+        platform: { pct: 60 },
+        cli: { pct: 40 },
+        premium_models: { pct: 0 },
+      },
+    });
+  });
+
+  it("sends a total-only PUT without categories when none are given", async () => {
+    routeGets([group(1000, { categories: threeCategories })]);
+    api.put.mockResolvedValue(group(1500));
+
+    await expect(service.setTotal("p", { total_amount: 1500 })).resolves.toBe(1500);
+
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(api.put).toHaveBeenCalledWith(`${GROUPS}/g1`, { total_amount: 1500 });
+    expect(api.put.mock.calls[0][1]).not.toHaveProperty("categories");
+  });
+
+  it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "refuses total %s as invalid_request before any HTTP call",
+    async (total) => {
+      const err = await caught(service.setTotal("p", { total_amount: total }));
+
+      expect(err).toBeInstanceOf(ProjectBudgetError);
+      expect(err.kind).toBe("invalid_request");
+      expect(api.get).not.toHaveBeenCalled();
+      expect(api.put).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reads the project before it refuses an unknown category, and writes nothing", async () => {
+    routeGets([group(1000, { categories: threeCategories })]);
+
+    const err = await caught(
+      service.setTotal("p", { total_amount: 1500, categories: { bogus: 40 } as never }),
+    );
+
+    expect(err).toBeInstanceOf(ProjectBudgetError);
+    expect(err.kind).toBe("invalid_request");
+    expect(api.get).toHaveBeenCalled();
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it("throws no_budget and writes nothing when the project has no active group", async () => {
+    routeGets([group(1000, { deleted_at: "2026-01-01T00:00:00Z" })]);
+
+    const err = await caught(service.setTotal("p", { total_amount: 1500 }));
+
+    expect(err).toBeInstanceOf(ProjectBudgetError);
+    expect(err.kind).toBe("no_budget");
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it("throws NotFoundError and writes nothing when the project does not exist", async () => {
+    routeGets([], new NotFoundError("Resource", "/v1/projects/p"));
+
+    const err = await caught(service.setTotal("p", { total_amount: 1500 }));
+
+    expect(err).toBeInstanceOf(NotFoundError);
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it("maps a 409 of the write to invalid_request with the platform reason", async () => {
+    routeGets([group(1000, { categories: threeCategories })]);
+    api.put.mockRejectedValue(
+      new ApiError("conflict", 409, { error: { message: "cli budget is below its usage" } }),
+    );
+
+    const err = await caught(
+      service.setTotal("p", { total_amount: 1500, categories: { cli: 40 } }),
+    );
+
+    expect(err).toBeInstanceOf(ProjectBudgetError);
+    expect(err.kind).toBe("invalid_request");
+    expect(err.status).toBe(409);
+    expect(err.reason).toBe("cli budget is below its usage");
+  });
+});
