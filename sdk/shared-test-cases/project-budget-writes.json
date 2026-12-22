@@ -1,0 +1,82 @@
+[
+  {
+    "name": "increase: a 400 answer is invalid_request with the platform reason",
+    "call": "increase",
+    "input": { "project": "p", "amount": 500 },
+    "respond": { "status": 400, "reason": "Total amount exceeds the platform limit" },
+    "expect": {
+      "error": { "python": "invalid_request", "node": "invalid_request" },
+      "status": 400
+    }
+  },
+  {
+    "name": "decrease: a 409 answer is invalid_request with the platform reason",
+    "call": "decrease",
+    "input": { "project": "p", "amount": 500 },
+    "respond": { "status": 409, "reason": "Total below current spend" },
+    "expect": {
+      "error": { "python": "invalid_request", "node": "invalid_request" },
+      "status": 409
+    }
+  },
+  {
+    "name": "set total with categories: a 409 answer is invalid_request",
+    "call": "set_total",
+    "input": { "project": "p", "total_amount": 1500, "categories": { "cli": 40 } },
+    "respond": { "status": 409, "reason": "CLI budget is below its usage" },
+    "expect": {
+      "error": { "python": "invalid_request", "node": "invalid_request" },
+      "status": 409
+    }
+  },
+  {
+    "name": "set total: a 400 answer is invalid_request with the platform reason",
+    "call": "set_total",
+    "input": { "project": "p", "total_amount": 1500 },
+    "respond": { "status": 400, "reason": "Total must be a whole number" },
+    "expect": {
+      "error": { "python": "invalid_request", "node": "invalid_request" },
+      "status": 400
+    }
+  },
+  {
+    "name": "set total: a budget-off 403 is unavailable",
+    "call": "set_total",
+    "input": { "project": "p", "total_amount": 1500 },
+    "respond": {
+      "status": 403,
+      "reason": "Feature not available: Budget management is not enabled for this customer."
+    },
+    "expect": {
+      "error": { "python": "unavailable", "node": "unavailable" },
+      "status": 403
+    }
+  },
+  {
+    "name": "increase: a role-denial 403 is access_denied",
+    "call": "increase",
+    "input": { "project": "p", "amount": 500 },
+    "respond": { "status": 403, "reason": "Only maintainers can change this budget." },
+    "expect": {
+      "error": { "python": "access_denied", "node": "access_denied" },
+      "status": 403
+    }
+  },
+  {
+    "name": "decrease: a 404 answer is not mapped in either SDK",
+    "call": "decrease",
+    "input": { "project": "p", "amount": 500 },
+    "respond": { "status": 404, "reason": "Project budget group not found" },
+    "expect": { "raw_status": 404 }
+  },
+  {
+    "name": "increase: an amount that rounds to zero cents is refused before any request",
+    "call": "increase",
+    "input": { "project": "p", "amount": 0.001 },
+    "respond": null,
+    "expect": {
+      "no_http": true,
+      "error": { "python": "invalid_request", "node": "invalid_request" }
+    }
+  }
+]

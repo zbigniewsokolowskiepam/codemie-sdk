@@ -29,6 +29,7 @@ TABLES_DIR = Path(__file__).resolve().parents[2] / "shared-test-cases"
         "project-budget-amounts.json",
         "project-budget-errors.json",
         "project-budget-update.json",
+        "project-budget-writes.json",
     ],
 )
 def test_shared_table_is_valid_non_empty_and_uniquely_named(table):

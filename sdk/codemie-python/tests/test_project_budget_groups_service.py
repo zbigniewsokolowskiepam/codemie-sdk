@@ -149,7 +149,7 @@ def test_already_has_budget_message_names_increase_and_decrease(service):
         service, api, _response(201, _created_group()), "p", **_ASSIGN
     )
     assert error.kind == "already_has_budget"
-    assert "Change it with increase, decrease or set total (not yet available in this SDK)." in str(error)
+    assert "Change it with increase, decrease or set total." in str(error)
     post.assert_not_called()
 
 
@@ -555,7 +555,7 @@ def test_assign_refuses_an_active_group_and_makes_no_post(service):
     assert isinstance(error, ProjectBudgetError)
     assert error.kind == "already_has_budget"
     assert "p" in str(error)
-    assert "Change it with increase, decrease or set total (not yet available in this SDK)." in str(error)
+    assert "Change it with increase, decrease or set total." in str(error)
     post.assert_not_called()
 
 

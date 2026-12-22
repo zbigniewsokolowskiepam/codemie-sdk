@@ -21,6 +21,7 @@ const TABLES = [
   "project-budget-amounts.json",
   "project-budget-errors.json",
   "project-budget-update.json",
+  "project-budget-writes.json",
 ];
 
 const load = (file: string): unknown[] =>

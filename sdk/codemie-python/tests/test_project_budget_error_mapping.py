@@ -25,6 +25,10 @@ import requests
 from codemie_sdk.exceptions import NotFoundError
 from codemie_sdk.models.project_budget import ProjectBudgetError
 from codemie_sdk.services.project import ProjectService
+from codemie_sdk.services.project_budget_errors import (
+    map_set_total_error,
+    map_typed_error,
+)
 from codemie_sdk.services.project_budget_groups import ProjectBudgetGroupsService
 
 _API = "https://api.example.com"
@@ -262,3 +266,150 @@ def _run_update_case(case: dict) -> None:
 @pytest.mark.parametrize("case", _UPDATE_CASES, ids=[c["name"] for c in _UPDATE_CASES])
 def test_shared_update_case_sends_the_body_or_fails_as_expected(case):
     _run_update_case(case)
+
+
+def _http_error(status: int, body=None, text: str | None = None):
+    response = _response(status, body, text)
+    return requests.exceptions.HTTPError(f"{status} error", response=response)
+
+
+@pytest.mark.parametrize("status", [400, 409])
+def test_set_total_400_and_409_map_to_invalid_request_with_the_platform_reason(status):
+    error = _http_error(
+        status, {"error": {"message": "Total too small", "details": "spent 10 USD"}}
+    )
+
+    mapped = map_set_total_error(error)
+
+    assert isinstance(mapped, ProjectBudgetError)
+    assert mapped.kind == "invalid_request"
+    assert mapped.status == status
+    assert mapped.reason == "Total too small: spent 10 USD"
+    assert mapped.cause is error
+
+
+def test_set_total_400_without_an_envelope_falls_back_to_the_response_text():
+    mapped = map_set_total_error(_http_error(400, text="plain failure"))
+
+    assert mapped.kind == "invalid_request"
+    assert mapped.reason == "plain failure"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"message": "Feature not available: budget management is off"}},
+        {"error": {"message": "Forbidden"}},
+    ],
+    ids=["budget-off", "other-403"],
+)
+def test_set_total_403_maps_as_the_typed_mapper_does(body):
+    error = _http_error(403, body)
+
+    mapped = map_set_total_error(error)
+    expected = map_typed_error(error)
+
+    assert mapped is not None
+    assert mapped.kind == expected.kind
+    assert mapped.status == 403
+    assert mapped.reason == expected.reason
+    assert mapped.kind in ("unavailable", "access_denied")
+
+
+@pytest.mark.parametrize("status", [401, 404, 422, 500, 503])
+def test_set_total_other_statuses_return_none(status):
+    assert map_set_total_error(_http_error(status, {"error": {"message": "x"}})) is None
+
+
+def test_set_total_non_http_error_returns_none():
+    assert map_set_total_error(ValueError("boom")) is None
+
+
+_WRITE_CASES = json.loads(
+    (
+        Path(__file__).resolve().parents[2]
+        / "shared-test-cases"
+        / "project-budget-writes.json"
+    ).read_text(encoding="utf-8")
+)
+_WRITE_GROUP = dict(
+    group_id="g-1",
+    project_name="p",
+    name="p",
+    budget_duration="30d",
+    total_amount=2000.0,
+    created_by="u",
+    categories=[
+        dict(
+            budget_id="b-platform",
+            category="platform",
+            max_budget=10.0,
+            soft_budget=8.0,
+            budget_duration="30d",
+            member_count=1,
+            allocated_member_budget_total=5.0,
+        ),
+        dict(
+            budget_id="b-cli",
+            category="cli",
+            max_budget=10.0,
+            soft_budget=8.0,
+            budget_duration="30d",
+            member_count=1,
+            allocated_member_budget_total=5.0,
+        ),
+    ],
+)
+
+
+def _run_write_case(case: dict) -> None:
+    expect = case["expect"]
+    respond = case["respond"]
+    routes = _Routes(groups=_response(200, {"items": [_WRITE_GROUP], "total": 1}))
+    if respond is None:
+        put = MagicMock(return_value=_response(200, _WRITE_GROUP))
+    else:
+        envelope = {"error": {"message": respond["reason"], "details": None}}
+        put = MagicMock(return_value=_response(respond["status"], envelope))
+    service = ProjectBudgetGroupsService(_API, "token")
+    args = case["input"]
+    project = args["project"]
+
+    def call():
+        if case["call"] == "increase":
+            return service.increase(project, args["amount"])
+        if case["call"] == "decrease":
+            return service.decrease(project, args["amount"])
+        return service.set_total(
+            project, args["total_amount"], categories=args.get("categories")
+        )
+
+    with (
+        patch("codemie_sdk.utils.http.requests.get", side_effect=routes.get),
+        patch("codemie_sdk.utils.http.requests.put", put),
+    ):
+        if expect.get("no_http"):
+            with pytest.raises(ProjectBudgetError) as mapped:
+                call()
+            assert mapped.value.kind == expect["error"]["python"]
+            assert routes.urls == []
+            assert put.call_count == 0
+            return
+        if "raw_status" in expect:
+            with pytest.raises(requests.exceptions.HTTPError) as raw:
+                call()
+            assert raw.value.response.status_code == expect["raw_status"]
+            assert put.call_count == 1
+            return
+        with pytest.raises(ProjectBudgetError) as mapped:
+            call()
+    assert mapped.value.kind == expect["error"]["python"]
+    assert mapped.value.status == expect["status"]
+    assert mapped.value.project == project
+    assert mapped.value.reason == respond["reason"]
+    assert put.call_count == 1
+
+
+@pytest.mark.parametrize("case", _WRITE_CASES, ids=[c["name"] for c in _WRITE_CASES])
+def test_shared_write_case_maps_as_the_table_expects(case):
+    _run_write_case(case)

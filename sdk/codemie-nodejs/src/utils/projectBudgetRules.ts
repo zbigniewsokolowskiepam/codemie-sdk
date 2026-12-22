@@ -177,6 +177,53 @@ export function validateAssign(total: number | null | undefined): asserts total 
 }
 
 /**
+ * Rounds to the nearest cent, which removes float noise from a sum of amounts. Throws
+ * ProjectBudgetError (invalid_request) when the cents overflow to a non-finite number.
+ */
+export function roundCents(value: number): number {
+  const cents = Math.round(value * 100) / 100;
+  if (!Number.isFinite(cents)) {
+    throw invalid("amount is too large to round to cents");
+  }
+  return cents;
+}
+
+/** Refuse an amount that rounds to zero cents. Throws ProjectBudgetError (invalid_request). */
+export function requireCentAmount(value: number, name: string): void {
+  if (roundCents(value) === 0) {
+    throw invalid(`${name} must be at least one cent`);
+  }
+}
+
+/** Refuse an amount that is not a positive finite number. Throws ProjectBudgetError (invalid_request). */
+export function requirePositive(value: number, name: string): void {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw invalid(`${name} must be finite`);
+  }
+  if (value <= 0) {
+    throw invalid(`${name} must be positive`);
+  }
+}
+
+/**
+ * Resolve an explicit percentage split over the categories a group currently has. It follows the
+ * `resolveSplit` rules (the same remainder rule), then adds 0 for each current category the split
+ * does not return, so the caller can send every category. The current categories are passed in.
+ */
+export function explicitSplit(
+  categories: Record<string, number> | null | undefined,
+  currentCategories: readonly string[],
+): Record<string, number> {
+  const full: Record<string, number> = { ...resolveSplit(categories) };
+  for (const name of currentCategories) {
+    if (!(name in full)) {
+      full[name] = 0;
+    }
+  }
+  return full;
+}
+
+/**
  * Pick the active group (`deleted_at` unset) from a list that also holds removed groups.
  * None: no_budget ("project has no budget"). Two or more: multiple_active_groups.
  */

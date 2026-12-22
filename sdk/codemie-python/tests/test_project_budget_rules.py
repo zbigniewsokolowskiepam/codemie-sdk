@@ -22,7 +22,10 @@ import pytest
 from codemie_sdk.models.project_budget import ProjectBudgetError, ProjectBudgetGroup
 from codemie_sdk.services.project_budget_rules import (
     active_group,
+    explicit_split,
+    require_positive,
     resolve_split,
+    round_cents,
     validate_assign,
 )
 
@@ -163,3 +166,38 @@ def test_project_budget_error_is_importable_from_package():
     import codemie_sdk
 
     assert codemie_sdk.ProjectBudgetError is ProjectBudgetError
+
+
+def test_round_cents_returns_two_decimals_for_a_float_artifact():
+    assert round_cents(0.1 + 0.2) == 0.3
+    assert round_cents(1000.0049999999999) == 1000.0
+    assert round_cents(10.126) == 10.13
+
+
+@pytest.mark.parametrize(
+    "value", [0, 0.0, -1, -0.5, float("nan"), float("inf"), float("-inf"), True, False]
+)
+def test_require_positive_refuses_with_invalid_request(value):
+    with pytest.raises(ProjectBudgetError) as exc:
+        require_positive(value, "amount")
+    assert exc.value.kind == "invalid_request"
+    assert "amount" in str(exc.value)
+
+
+def test_require_positive_accepts_a_positive_finite_number():
+    require_positive(0.01, "amount")
+    require_positive(5, "amount")
+
+
+def test_explicit_split_gives_the_remainder_to_platform_and_zeroes_the_rest():
+    assert explicit_split({"cli": 40}, ["platform", "cli", "premium_models"]) == {
+        "platform": 60,
+        "cli": 40,
+        "premium_models": 0,
+    }
+
+
+def test_explicit_split_keeps_the_resolve_split_refusals():
+    with pytest.raises(ProjectBudgetError) as exc:
+        explicit_split({"cli": 100}, ["platform", "cli"])
+    assert exc.value.kind == "invalid_request"

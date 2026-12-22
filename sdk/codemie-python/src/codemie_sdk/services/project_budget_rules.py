@@ -97,6 +97,25 @@ def resolve_split(categories: Mapping[str, float] | None = None) -> dict[str, fl
     return {**split, "platform": platform}
 
 
+def explicit_split(
+    categories: Mapping[str, float] | None,
+    current_categories: Sequence[str],
+) -> dict[str, float]:
+    """Resolve an explicit percentage split over the categories a group currently has.
+
+    Follows the ``resolve_split`` rules (the same remainder rule), then adds 0 for each current
+    category the split does not return, so the caller can send every category. The current
+    categories are passed in, not read here.
+
+    Raises:
+        ProjectBudgetError: kind ``invalid_request``.
+    """
+    full = dict(resolve_split(categories))
+    for name in current_categories:
+        full.setdefault(name, 0)
+    return full
+
+
 def resolve_amounts(
     amounts: Mapping[str, float], total: float | None = None
 ) -> tuple[float, dict[str, float]]:
@@ -142,6 +161,41 @@ def resolve_amounts(
                 f"amount for {name} is too small to represent: its share rounds to 0% of the total"
             )
     return amount_sum, rounded
+
+
+def round_cents(value: float) -> float:
+    """Round to the nearest cent (two decimals), halves up.
+
+    Raises:
+        ProjectBudgetError: kind ``invalid_request`` when the cents overflow a float.
+    """
+    try:
+        cents = math.floor(value * 100 + 0.5)
+    except OverflowError as error:
+        raise _invalid("amount is too large to round to cents") from error
+    return cents / 100
+
+
+def require_cent(value: float, name: str) -> None:
+    """Refuse an amount that rounds to zero cents.
+
+    Raises:
+        ProjectBudgetError: kind ``invalid_request``.
+    """
+    if round_cents(value) == 0:
+        raise _invalid(f"{name} must be at least one cent")
+
+
+def require_positive(value: Any, name: str) -> None:
+    """Refuse an amount that is not a positive finite number (a bool is refused too).
+
+    Raises:
+        ProjectBudgetError: kind ``invalid_request``.
+    """
+    if not _is_finite(value):
+        raise _invalid(f"{name} must be finite")
+    if value <= 0:
+        raise _invalid(f"{name} must be positive")
 
 
 def validate_assign(total_amount: float | None) -> None:
